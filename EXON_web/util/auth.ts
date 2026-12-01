@@ -1,27 +1,4 @@
-import { Redis } from '@upstash/redis';
 import { Constants } from '@/util/constants';
-
-const redis = Redis.fromEnv();
-
-export async function checkRateLimit(
-  key: string,
-  window: number,
-  maxRequests: number
-): Promise<{ limited: boolean; retryAfter?: number }> {
-  const bucket = `rl:${key}:${Math.floor(Date.now() / 1000 / window)}`;
-
-  const count = await redis.incr(bucket);
-  if (count === 1) {
-    await redis.expire(bucket, window);
-  }
-
-  if (count > maxRequests) {
-    const ttl = await redis.ttl(bucket);
-    return { limited: true, retryAfter: ttl > 0 ? ttl : window };
-  }
-
-  return { limited: false };
-}
 
 export async function validateSteamTicket(
   steamId: string,

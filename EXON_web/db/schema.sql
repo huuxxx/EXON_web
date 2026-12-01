@@ -34,3 +34,25 @@ CREATE INDEX IF NOT EXISTS idx_banned_steam_ids_steam_id ON banned_steam_ids(ste
 
 -- Optional: Add a composite index for common queries
 CREATE INDEX IF NOT EXISTS idx_request_logs_steam_rate ON request_logs(steam_id, rate_limited);
+
+-- Fixed-window counters for token and score requests
+CREATE TABLE IF NOT EXISTS rate_limit_windows (
+    key_hash CHAR(64) NOT NULL,
+    bucket BIGINT NOT NULL,
+    request_count INTEGER NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (key_hash, bucket)
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_windows_expires_at ON rate_limit_windows(expires_at);
+
+-- Consumed nonces are retained until after the signed token expires
+CREATE TABLE IF NOT EXISTS used_token_nonces (
+    nonce TEXT PRIMARY KEY,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_used_token_nonces_expires_at ON used_token_nonces(expires_at);
+
+CREATE TABLE IF NOT EXISTS page_views (
+    slug TEXT PRIMARY KEY,
+    views BIGINT NOT NULL DEFAULT 0
+);

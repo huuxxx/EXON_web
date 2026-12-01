@@ -1,38 +1,44 @@
 # Database Setup for Score Submission Logging
 
-This guide covers setting up Postgres tables for request logging and Steam ID banning.
+This guide covers PostgreSQL tables for request state, logging, and Steam ID banning.
 
 ## 1. Create the database tables
 
-Run the SQL schema to create tables and indexes:
+Run the SQL schema to create tables and indexes before deploying the application. It is
+safe to run against an existing database; existing tables and rows are retained:
 
 ```bash
-psql "$POSTGRES_CONNECTION_STRING" -f db/schema.sql
+psql -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DATABASE" -f db/schema.sql
 ```
 
 Or manually execute the contents of `db/schema.sql` in your Postgres client.
 
 ## 2. Environment variables
 
-Ensure `POSTGRES_CONNECTION_STRING` is set in:
+Configure these variables for the application in:
 
 - `.env` (local development)
 - Netlify environment variables (production)
 
-Format:
-
-```
-POSTGRES_CONNECTION_STRING="Host=your-host;Port=5432;Database=exon;Username=user;Password='password'"
-```
+`POSTGRES_HOST`, `POSTGRES_PORT` (defaults to `5432`), `POSTGRES_DATABASE`,
+`POSTGRES_USER`, and `POSTGRES_PASSWORD`. The application connects with SSL.
+For `psql`, supply the password interactively or via its standard `PGPASSWORD`
+environment variable.
 
 ## 3. How it works
 
 ### Request flow:
 
 1. **Ban check** — Queries `banned_steam_ids` table for the Steam ID
-2. **Rate limit check** — Uses Redis (Upstash) to enforce 3 submissions per 10 minutes
+2. **Rate limit check** — PostgreSQL enforces 3 requests per fixed 10-minute window,
+   separately for IPs and Steam IDs and for token requests and score submissions
 3. **Logging** — All requests are logged to `request_logs` (async, non-blocking)
 4. **Steam API call** — If allowed, submits score to Steam
+
+The score endpoint atomically records each used token nonce until 60 seconds after
+the token expires. A database failure in rate limiting or nonce consumption returns
+HTTP 503 rather than allowing an unprotected request. The page-view endpoint also
+stores its counters in PostgreSQL and runs in the Node.js runtime.
 
 ### Tables:
 
@@ -49,6 +55,19 @@ Stores all submission attempts with:
 Stores banned Steam IDs with:
 
 - `steam_id` (unique), `reason`, `banned_at`
+
+#### Request state
+
+- `rate_limit_windows`: hashed limiter keys, fixed-window counters, and expiry.
+- `used_token_nonces`: consumed nonces and expiry.
+- `page_views`: persistent page-view counters by slug.
+
+Existing Redis page-view totals are not copied automatically. Export and import them
+before removing Upstash if historical totals are needed. Rate-limit counters start
+empty after deployment; tokens consumed before deployment will not be in PostgreSQL.
+To avoid accepting an already-used token during cutover, pause token issuance and
+score submissions, drain in-flight requests, and wait at least 31 seconds after the
+last token was issued before switching all traffic.
 
 ## 4. Finding and banning attackers
 
@@ -78,6 +97,24 @@ DELETE FROM banned_steam_ids WHERE steam_id = '76561198012345678';
 ```
 
 ## 5. Maintenance
+
+### Clean up expired request state (required)
+
+Set up a scheduled database job or external scheduled task to run these statements
+regularly (for example, hourly). Expired rows are not deleted automatically:
+
+```sql
+DELETE FROM rate_limit_windows WHERE expires_at < NOW();
+DELETE FROM used_token_nonces WHERE expires_at < NOW();
+```
+
+Keep the expiry indexes and monitor table size and database connections as traffic grows.
+
+### Test request state
+
+Run `node --test tests/request-state.test.cjs`. To include the PostgreSQL concurrency
+tests, set `TEST_POSTGRES_URL` to a disposable test database whose user can create
+and drop schemas; the tests create and remove an isolated schema.
 
 ### Clean up old logs (optional)
 

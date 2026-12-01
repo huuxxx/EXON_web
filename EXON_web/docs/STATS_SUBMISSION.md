@@ -32,8 +32,8 @@ The score submission endpoint now accepts comprehensive game statistics with HMA
 
 ### 4. Rate Limiting
 
-- 3 submissions per 10 minutes per Steam ID
-- Already implemented with Redis/Upstash
+- 3 requests per fixed 10-minute window, separately per IP and Steam ID
+- Token requests and score submissions have separate PostgreSQL-backed limits
 
 ---
 
@@ -74,6 +74,7 @@ The score submission endpoint now accepts comprehensive game statistics with HMA
 - `400`: Missing parameters or parse error
 - `403`: Invalid HMAC, invalid stats, invalid ticket, or banned Steam ID
 - `429`: Rate limited
+- `503`: Request state database unavailable
 
 ---
 
@@ -317,7 +318,7 @@ Set `totalKills` > 300 or `totalDamage` > 200000 - should return 403 with detail
 
 - Wait 10 minutes between submissions during testing
 - Use different Steam IDs for parallel testing
-- Check Redis connection if rate limit not working
+- Check the PostgreSQL connection and request-state tables if rate limiting is not working
 
 ---
 

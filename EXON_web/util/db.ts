@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { createHash } from 'crypto';
 import { Constants } from './constants';
 
 // Singleton connection pool for serverless (reused across invocations)
@@ -21,6 +22,71 @@ function getPool(): Pool {
     });
   }
   return pool;
+}
+
+export class RequestStateError extends Error {
+  constructor(operation: string, error: unknown) {
+    super(`Database request state operation failed: ${operation}`);
+    Object.setPrototypeOf(this, RequestStateError.prototype);
+    console.error(this.message, error);
+  }
+}
+
+export async function checkRateLimit(
+  key: string,
+  window: number,
+  maxRequests: number
+): Promise<{ limited: boolean; retryAfter?: number }> {
+  const keyHash = createHash('sha256').update(key).digest('hex');
+  try {
+    const result = await getPool().query<{ request_count: number; retry_after: number }>(
+      `WITH current_window AS (
+         SELECT floor(extract(epoch FROM statement_timestamp()) / $2::integer)::bigint AS bucket
+       )
+       INSERT INTO rate_limit_windows (key_hash, bucket, request_count, expires_at)
+       SELECT $1, bucket, 1, to_timestamp((bucket + 1) * $2::integer)
+       FROM current_window
+       ON CONFLICT (key_hash, bucket) DO UPDATE
+       SET request_count = rate_limit_windows.request_count + 1
+       RETURNING request_count,
+         greatest(1, ceil(extract(epoch FROM (expires_at - statement_timestamp()))))::integer AS retry_after`,
+      [keyHash, window]
+    );
+    const { request_count, retry_after } = result.rows[0];
+    return request_count > maxRequests
+      ? { limited: true, retryAfter: retry_after }
+      : { limited: false };
+  } catch (error) {
+    throw new RequestStateError('rate limit', error);
+  }
+}
+
+export async function consumeTokenNonce(nonce: string, expiresAt: number): Promise<boolean> {
+  try {
+    const result = await getPool().query(
+      `INSERT INTO used_token_nonces (nonce, expires_at)
+       VALUES ($1, to_timestamp($2) + interval '60 seconds')
+       ON CONFLICT (nonce) DO NOTHING
+       RETURNING nonce`,
+      [nonce, expiresAt]
+    );
+    return result.rows.length === 1;
+  } catch (error) {
+    throw new RequestStateError('consume token nonce', error);
+  }
+}
+
+export async function incrementPageView(slug: string): Promise<void> {
+  try {
+    await getPool().query(
+      `INSERT INTO page_views (slug, views)
+       VALUES ($1, 1)
+       ON CONFLICT (slug) DO UPDATE SET views = page_views.views + 1`,
+      [slug]
+    );
+  } catch (error) {
+    throw new RequestStateError('increment page view', error);
+  }
 }
 
 /**

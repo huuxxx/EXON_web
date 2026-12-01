@@ -1,9 +1,15 @@
 import { NextResponse } from 'next/server';
 import { Constants } from '@/util/constants';
-import { Redis } from '@upstash/redis';
-import { isSteamIdBanned, banSteamId, logRequest } from '@/util/db';
+import {
+  isSteamIdBanned,
+  banSteamId,
+  logRequest,
+  checkRateLimit,
+  consumeTokenNonce,
+  RequestStateError,
+} from '@/util/db';
 import { verifyToken } from '@/app/api/auth/get-token/route';
-import { checkRateLimit, validateSteamTicket } from '@/util/auth';
+import { validateSteamTicket } from '@/util/auth';
 
 interface GunStats {
   name: string; // pistol, shotgun, rifle, launcher, minigun, RESERVED1, RESERVED2, RESERVED3
@@ -46,7 +52,6 @@ interface SubmitScoreResult {
 
 const RATE_LIMIT_WINDOW_SEC = 600; // 10 minutes
 const MAX_SUBMISSIONS_PER_WINDOW = 3; // 3 full completions per 10 minutes
-const redis = Redis.fromEnv();
 
 // Validation constants
 const MIN_TOTAL_DAMAGE_COMBINED = 100000;
@@ -320,10 +325,9 @@ export async function POST(req: Request) {
 
     // 6c. Check token nonce hasn't been used (prevent replay attacks)
     const nonce = tokenValidation.payload!.nonce;
-    const nonceKey = `token:nonce:${nonce}`;
-    const nonceExists = await redis.exists(nonceKey);
+    const nonceConsumed = await consumeTokenNonce(nonce, tokenValidation.payload!.exp);
 
-    if (nonceExists) {
+    if (!nonceConsumed) {
       console.log(
         `🚫 AUTO-BAN: Token replay attempt | Steam ID: ${steamId} | IP: ${ipAddress} | Nonce: ${nonce}`
       );
@@ -348,10 +352,6 @@ export async function POST(req: Request) {
       };
       return NextResponse.json(response, { status: 403 });
     }
-
-    // Mark token nonce as used (store until token expiry + buffer)
-    const tokenTTL = tokenValidation.payload!.exp - Math.floor(Date.now() / 1000) + 60; // +60s buffer
-    await redis.setex(nonceKey, tokenTTL, '1');
 
     // 7. Validate stats ranges and consistency
     const statsValidation = validateStats(body);
@@ -545,6 +545,16 @@ export async function POST(req: Request) {
 
     return NextResponse.json(response, { status: 200 });
   } catch (err: any) {
+    if (err instanceof RequestStateError) {
+      const response: SubmitScoreResult = {
+        Success: false,
+        ScoreChanged: false,
+        PreviousRank: 0,
+        NewRank: 0,
+        Banned: false,
+      };
+      return NextResponse.json(response, { status: 503 });
+    }
     console.log(
       `❌ Parse error: ${steamId || 'unknown'} | IP: ${ipAddress} | Error: ${err.message}`
     );

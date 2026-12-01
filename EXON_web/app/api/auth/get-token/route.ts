@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { Constants } from '@/util/constants';
-import { Redis } from '@upstash/redis';
-import { isSteamIdBanned, banSteamId } from '@/util/db';
-import { checkRateLimit, validateSteamTicket } from '@/util/auth';
+import { isSteamIdBanned, banSteamId, checkRateLimit, RequestStateError } from '@/util/db';
+import { validateSteamTicket } from '@/util/auth';
 import crypto from 'crypto';
 
 interface TokenRequest {
@@ -20,7 +19,6 @@ interface TokenPayload {
 const TOKEN_EXPIRY_SECONDS = 30; // 30 seconds
 const RATE_LIMIT_WINDOW_SEC = 600; // 10 minutes
 const MAX_TOKEN_REQUESTS_PER_WINDOW = 3; // 3 token requests per 10 minutes
-const redis = Redis.fromEnv();
 const showDetailedResponse =
   process.env.NODE_ENV === 'development' ||
   process.env[Constants.ENABLE_DETAILED_RESPONSE] === 'true';
@@ -129,6 +127,11 @@ export async function POST(req: Request) {
       { status: 200 }
     );
   } catch (err: any) {
+    if (err instanceof RequestStateError) {
+      return NextResponse.json(showDetailedResponse ? { error: 'Service unavailable' } : {}, {
+        status: 503,
+      });
+    }
     console.log(`❌ Token request error | IP: ${ipAddress} | Error: ${err.message}`);
     return NextResponse.json(
       showDetailedResponse ? { error: 'Invalid request', details: err.message } : {},
